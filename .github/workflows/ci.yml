@@ -1,0 +1,381 @@
+# SkywardRecomp's checks on GitHub-hosted runners: the app (build/skywardrecomp: everything but the game code, which the
+# start screen builds on the player's machine from their own game files) builds on Linux, macOS and Windows, and the
+# tests that need no game files or GPU run. Nothing is published. Feature tests that need no game files go in as
+# steps here, not as workflows of their own.
+name: CI
+on:
+  pull_request:
+  push:
+    branches: ['main']
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'Run one job (after a fix for it), or all'
+        type: choice
+        default: all
+        options: [all, pyfree, linux, linux-v2, builder, builder-check, macos, windows, windows-tests]
+permissions:
+  contents: read
+  packages: read
+concurrency:  # (a newer push to the same branch / PR replaces a run still going)
+  group: ci-${{ github.ref }}-${{ inputs.only || 'all' }}
+  cancel-in-progress: true
+
+jobs:
+  # The repo is going Python-free (CONTRIBUTING.md, Code style): no new Python files or calls; the allowlist only shrinks
+  pyfree:
+    if: github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == 'pyfree'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: No new Python
+        run: tools/pyfree.sh
+
+  linux:
+    if: github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == 'linux'
+    runs-on: ubuntu-24.04
+    # (packages, SDL3 and test tools prebuilt by ci-image.yml from tools/linux/ci.Containerfile, on GitHub Packages)
+    container:
+      image: ghcr.io/ramasanjaya22/skywardrecomp-ci:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      # ccache: the app is ~125 compiles and the build was 220 s of a 327 s job. The cache is restored from the newest
+      # earlier run (main's, for a PR); the compiler is keyed by its version text, not its mtime
+      - name: ccache
+        run: |
+          command -v ccache >/dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends ccache; }
+          { echo "CCACHE_DIR=$PWD/build/.ccache"; echo "CCACHE_BASEDIR=$PWD"; echo "CCACHE_NOHASHDIR=true"; echo "CCACHE_MAXSIZE=300M"
+            echo "CCACHE_COMPILERCHECK=string:$(clang --version | tr '\n' ' ')"; } >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: build/.ccache
+          key: ccache-linux-${{ github.sha }}
+          restore-keys: ccache-linux-
+      # (the app links Rust code: before the build)
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: App builds
+        run: make -j"$(nproc)" CCACHE=ccache build/skywardrecomp DEPS="/opt/sdl3"
+      - name: ccache statistics
+        if: always()
+        run: ccache -s
+      - name: Rust extractor (the start screen's extractor; the launcher test runs it)
+        run: cargo build --release --locked --manifest-path builder/Cargo.toml -p skyward-extractor
+      # every former tools/test_*.py: compile-and-run C checks, source rules, fixtures and the scheduler, in builder/crates/repotests
+      - name: Repo tests (builder/crates/repotests)
+        env:
+          DEPS: /opt/sdl3
+        run: cargo test --no-fail-fast --locked --manifest-path builder/Cargo.toml -p skyward-repotests
+      - name: Documented build commands exist (known stale references in the docs)
+        continue-on-error: true
+        run: cargo test --no-fail-fast --locked --manifest-path builder/Cargo.toml -p skyward-repotests --test text_checks -- --ignored docs_build
+      - name: Game-free C tests (translator, DSU, NVIDIA version, prompts, SS layouts, motion, sampler, audio)
+        env:
+          SDL3_CFLAGS: -I/opt/sdl3/include
+          SDL3_LIBS: -L/opt/sdl3/lib -Wl,-rpath,/opt/sdl3/lib -lSDL3
+        run: tools/run_c_tests.sh
+      - name: Kernel condition-variable regression
+        run: |
+          clang -O2 -pthread tools/test_condvar.c -o build/test-condvar
+          build/test-condvar
+      - name: Controller light colours
+        run: |
+          clang -std=gnu11 -O1 tools/test_led.c -lm -o build/test-led
+          build/test-led
+      - name: Update check tags (order and labels)
+        run: |
+          clang++ -std=c++17 -O1 tools/test_update_tags.cpp -o build/test-update-tags
+          build/test-update-tags
+      - name: Update install asset choice and checksum list
+        run: |
+          clang++ -std=c++17 -O1 tools/test_update_install.cpp -o build/test-update-install
+          build/test-update-install
+      - name: Native FSR 4 install (URL guard, ELF check, release tag)
+        run: |
+          clang++ -std=c++17 -O1 tools/test_fsr_install.cpp -o build/test-fsr-install
+          build/test-fsr-install
+      - name: Controller rumble (HID bridge to SDL, fake gamepad)
+        run: |
+          clang -std=gnu11 -O2 -I"/opt/sdl3/include" tools/test_rumble.c -L"/opt/sdl3/lib" -Wl,-rpath,"/opt/sdl3/lib" -lSDL3 -lm -o build/test-rumble
+          build/test-rumble
+      - name: Keyboard + Mouse preset (no clashes, WASD, reserved keys)
+        run: |
+          clang -std=gnu11 -O2 -I"/opt/sdl3/include" tools/test_kbm_preset.c -o build/test-kbm-preset
+          build/test-kbm-preset
+      - name: Controller in use (two virtual gamepads, #455)
+        run: |
+          clang -std=gnu11 -O2 -I"/opt/sdl3/include" tools/test_active_pad.c -L"/opt/sdl3/lib" -Wl,-rpath,"/opt/sdl3/lib" -lSDL3 -lm -o build/test-active-pad
+          build/test-active-pad
+      - name: Two Joy-Con (two virtual gamepads with a gyro)
+        run: |
+          clang -std=gnu11 -O2 -I"/opt/sdl3/include" tools/test_dual_joycon.c -L"/opt/sdl3/lib" -Wl,-rpath,"/opt/sdl3/lib" -lSDL3 -lm -o build/test-dual-joycon
+          build/test-dual-joycon
+      - name: SIMD rounding and host-state regression
+        run: |
+          clang -std=gnu11 -O1 -mfma -pthread tools/test_simd_rounding.c -lm -o build/test-simd-rounding
+          build/test-simd-rounding
+      - name: Shader translator instruction semantics
+        run: tools/test_translate_ops.sh
+      - name: Shader translator SPIR-V validation (Vulkan 1.3)
+        run: |
+          tools/test_spirv_val.sh
+  builder:
+    if: github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == 'builder'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+      - name: Rust format (builder/rustfmt.toml)
+        run: cargo fmt --all --check --manifest-path builder/Cargo.toml
+      - name: Clippy, warnings as errors, every target
+        run: cargo clippy --workspace --all-targets --locked --manifest-path builder/Cargo.toml -- -D warnings
+      # (the shim/gamebuild scripts compile C/C++ with the host clang — clang++ needs the C++ headers g++ brings —
+      # as the linux job's ccache step installs what it needs)
+      - name: Clang for the shim and gamebuild tests
+        run: command -v clang clang++ >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang g++; }
+      - name: Rust builder unit tests
+        run: cargo test --workspace --no-fail-fast --exclude skyward-repotests --locked --manifest-path builder/Cargo.toml
+  # The AVX1 compatibility build (GAME_ISA=v2): the app builds and the repo tests (incl. game_isa, which
+  # compiles the v2 platform object and the SIMD shim under x86-64-v2) run. The v3 build stays the default.
+  linux-v2:
+    if: github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == 'linux-v2'
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/ramasanjaya22/skywardrecomp-ci:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: ccache
+        run: |
+          { echo "CCACHE_DIR=$PWD/build/.ccache-v2"; echo "CCACHE_BASEDIR=$PWD"; echo "CCACHE_NOHASHDIR=true"
+            echo "CCACHE_MAXSIZE=300M"; echo "CCACHE_COMPILERCHECK=string:$(clang --version | tr '\n' ' ')"; } >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: build/.ccache-v2
+          key: ccache-linux-v2-${{ github.sha }}
+          restore-keys: ccache-linux-v2-
+      # (the app links Rust code: before the build)
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: App builds with the AVX1 baseline
+        run: make -j"$(nproc)" CCACHE=ccache GAME_ISA=v2 build/skywardrecomp DEPS="/opt/sdl3"
+      - name: Repo tests (builder/crates/repotests), incl. game_isa
+        env:
+          DEPS: /opt/sdl3
+        run: cargo test --no-fail-fast --locked --manifest-path builder/Cargo.toml -p skyward-repotests --test game_isa --test settings --test source_rules
+
+  builder-check:
+    if: github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == 'builder-check'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15]
+    steps:
+      - name: LF line endings, as tools/setup_windows.ps1 sets for clones
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Builder workspace compile check
+        run: cargo check --workspace --locked --manifest-path builder/Cargo.toml
+      # the extractor's frozen-oracle corpus, launcher C-header check and mutation robustness, natively on each OS
+      - name: Extractor tests
+        run: cargo test --no-fail-fast --locked --manifest-path builder/Cargo.toml -p skyward-extractor
+
+  macos:
+    if: github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == 'macos'
+    runs-on: macos-15  # (GitHub-hosted Apple Silicon; free for public repositories)
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: brew install sdl3 ffmpeg libarchive
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: App builds
+        run: make -j"$(sysctl -n hw.ncpu)" build/skywardrecomp
+      - name: Rust extractor (skywardextract)
+        run: cargo build --release --locked --manifest-path builder/Cargo.toml -p skyward-extractor
+      - name: Repo tests (builder/crates/repotests)
+        # (Homebrew keeps libarchive out of the default paths: macOS has a library of that name, without headers)
+        run: |
+          export CPATH="$(brew --prefix libarchive)/include" LIBRARY_PATH="$(brew --prefix libarchive)/lib"
+          PKG_CONFIG_PATH="$(brew --prefix ffmpeg)/lib/pkgconfig" cargo test --no-fail-fast --locked --manifest-path builder/Cargo.toml -p skyward-repotests -- build_cache compile_pool gamebuild_resume save movie_audio movie_frame_rate movie_texture_output settings prepare_windowless delete_guard game_find data_move save_backup dynres gpu_caps dlss_guard game_scene present_slots present_measure frameinterp framegen_sched hud_census actor_census docs_hooks stack window_crop pace fps_target perfstat boundaries slowframe pcache game_addresses sound_list sound_mix vulkan_sync_errors
+      - name: SIMD rounding and host-state regression
+        if: ${{ !cancelled() }}  # (one run shows every failure)
+        run: |
+          clang -std=gnu11 -O1 -pthread tools/test_simd_rounding.c -o build/test-simd-rounding
+          build/test-simd-rounding
+      - name: Kernel condition-variable regression
+        if: ${{ !cancelled() }}
+        run: |
+          clang -O2 -pthread tools/test_condvar.c -o build/test-condvar
+          build/test-condvar
+      - name: Controller light colours
+        if: ${{ !cancelled() }}
+        run: |
+          clang -std=gnu11 -O1 tools/test_led.c -lm -o build/test-led
+          build/test-led
+      - name: Update check tags (order and labels)
+        if: ${{ !cancelled() }}
+        run: |
+          clang++ -std=c++17 -O1 tools/test_update_tags.cpp -o build/test-update-tags
+          build/test-update-tags
+      - name: Update install asset choice and checksum list
+        if: ${{ !cancelled() }}
+        run: |
+          clang++ -std=c++17 -O1 tools/test_update_install.cpp -o build/test-update-install
+          build/test-update-install
+      - name: Native FSR 4 install (URL guard, ELF check, release tag)
+        if: ${{ !cancelled() }}
+        run: |
+          clang++ -std=c++17 -O1 tools/test_fsr_install.cpp -o build/test-fsr-install
+          build/test-fsr-install
+      - name: Controller rumble (HID bridge to SDL, fake gamepad)
+        if: ${{ !cancelled() }}
+        run: |
+          clang -std=gnu11 -O2 -I"$(brew --prefix sdl3)/include" -L"$(brew --prefix sdl3)/lib" tools/test_rumble.c -lSDL3 -o build/test-rumble
+          build/test-rumble
+      - name: Keyboard + Mouse preset (no clashes, WASD, reserved keys)
+        if: ${{ !cancelled() }}
+        run: |
+          clang -std=gnu11 -O2 -I"$(brew --prefix sdl3)/include" tools/test_kbm_preset.c -o build/test-kbm-preset
+          build/test-kbm-preset
+      - name: Controller in use (two virtual gamepads, #455)
+        if: ${{ !cancelled() }}
+        run: |
+          clang -std=gnu11 -O2 -I"$(brew --prefix sdl3)/include" -L"$(brew --prefix sdl3)/lib" tools/test_active_pad.c -lSDL3 -o build/test-active-pad
+          build/test-active-pad
+      - name: Two Joy-Con (two virtual gamepads with a gyro)
+        if: ${{ !cancelled() }}
+        run: |
+          clang -std=gnu11 -O2 -I"$(brew --prefix sdl3)/include" -L"$(brew --prefix sdl3)/lib" tools/test_dual_joycon.c -lSDL3 -o build/test-dual-joycon
+          build/test-dual-joycon
+      - name: Shader translator instruction semantics
+        if: ${{ !cancelled() }}
+        run: tools/test_translate_ops.sh
+
+  # Windows ARM64: ci-arm64.yml (native runner, by hand and for releases). Cross build: docs/BUILD-windows.md.
+  windows:
+    if: github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == 'windows'
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: LF line endings, as tools/setup_windows.ps1 sets for clones
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      # MSYS2 UCRT64 with the packages tools/setup_windows.ps1 installs (minus the debugger / validation layers),
+      # binutils for windres (the exe's icon), git for tools/test_translate.sh
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: make git
+          pacboy: clang:p lld:p binutils:p rust:p sdl3:p ffmpeg:p vulkan-devel:p shaderc:p spirv-tools:p pkgconf:p
+            vulkan-memory-allocator:p libarchive:p ccache:p
+      # MSYS2 ships clang, clang++, clang-cpp and clang-cl as hardlinks of one file, and LLVM takes the driver mode from
+      # the name GetModuleFileNameW returns, which can be another link's: a bare clang then compiled C as C++
+      # ("treating 'c' input as 'c++'", 2026-12-02). Give each name its own copy
+      # (clang-cl is then the last name left on the original file; replacing it failed with "Permission denied")
+      - name: Separate the clang drivers
+        run: for n in clang clang++ clang-cpp; do f=$MINGW_PREFIX/bin/$n.exe; cp "$f" "$f.new"; mv -f "$f.new" "$f"; done
+      - name: ccache
+        run: |
+          { echo "CCACHE_DIR=$(cygpath -m "$PWD")/build/.ccache"; echo "CCACHE_BASEDIR=$(cygpath -m "$PWD")"; echo "CCACHE_NOHASHDIR=true"
+            echo "CCACHE_MAXSIZE=300M"; echo "CCACHE_COMPILERCHECK=string:$(clang --version | tr '\n' ' ')"; } >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: build/.ccache
+          key: ccache-windows-${{ github.sha }}
+          restore-keys: ccache-windows-
+      - name: App builds
+        run: make -j"$(nproc)" CCACHE=ccache build/skywardrecomp.exe
+      - name: ccache statistics
+        if: always()
+        run: ccache -s
+      - name: Rust extractor (the start screen's extractor; the launcher test runs it)
+        run: cargo build --release --locked --manifest-path builder/Cargo.toml -p skyward-extractor
+      - name: Windowless setup for RecompLauncher (--prepare, no game files)
+        run: cargo test --no-fail-fast --locked --manifest-path builder/Cargo.toml -p skyward-repotests -- prepare_windowless
+  windows-tests:
+    if: github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == 'windows-tests'
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: LF line endings, as tools/setup_windows.ps1 sets for clones
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      # MSYS2 UCRT64 with the packages tools/setup_windows.ps1 installs (minus the debugger / validation layers),
+      # binutils for windres (the exe's icon), git for tools/test_translate.sh
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: make git
+          pacboy: clang:p lld:p binutils:p rust:p sdl3:p ffmpeg:p vulkan-devel:p shaderc:p spirv-tools:p pkgconf:p
+            vulkan-memory-allocator:p libarchive:p ccache:p
+      # MSYS2 ships clang, clang++, clang-cpp and clang-cl as hardlinks of one file, and LLVM takes the driver mode from
+      # the name GetModuleFileNameW returns, which can be another link's: a bare clang then compiled C as C++
+      # ("treating 'c' input as 'c++'", 2026-12-02). Give each name its own copy
+      # (clang-cl is then the last name left on the original file; replacing it failed with "Permission denied")
+      - name: Separate the clang drivers
+        run: for n in clang clang++ clang-cpp; do f=$MINGW_PREFIX/bin/$n.exe; cp "$f" "$f.new"; mv -f "$f.new" "$f"; done
+      - name: Folder for the test programs (make creates it in the build job)
+        run: mkdir -p build
+      - name: Repo tests (builder/crates/repotests)
+        run: cargo test --no-fail-fast --locked --manifest-path builder/Cargo.toml -p skyward-repotests -- build_cache compile_pool windows_processes save settings_keys dlss_guard delete_guard game_find data_move save_backup fps_target perfstat boundaries slowframe vulkan_overlap pcache movie_audio movie_texture_output fence_sequence gmem_lowmem vulkan_validation vulkan_overlay reshade_fx windows_logs vulkan_sync_errors
+      - name: Game-free C tests (also the Windows-only NGX core lookup)
+        run: tools/run_c_tests.sh
+      - name: Kernel condition-variable regression
+        run: |
+          clang -O2 -pthread -Iruntime tools/test_condvar.c -o build/test-condvar.exe
+          build/test-condvar.exe
+      - name: Controller rumble (HID bridge to SDL, fake gamepad)
+        run: |
+          clang -std=gnu11 -O2 $(pkg-config --cflags sdl3) tools/test_rumble.c $(pkg-config --libs sdl3) -o build/test-rumble.exe
+          build/test-rumble.exe
+      - name: Keyboard + Mouse preset (no clashes, WASD, reserved keys)
+        run: |
+          clang -std=gnu11 -O2 $(pkg-config --cflags sdl3) tools/test_kbm_preset.c -o build/test-kbm-preset.exe
+          build/test-kbm-preset.exe
+      - name: Controller in use (two virtual gamepads, #455)
+        run: |
+          clang -std=gnu11 -O2 $(pkg-config --cflags sdl3) tools/test_active_pad.c $(pkg-config --libs sdl3) -o build/test-active-pad.exe
+          build/test-active-pad.exe
+      - name: Two Joy-Con (two virtual gamepads with a gyro)
+        run: |
+          clang -std=gnu11 -O2 $(pkg-config --cflags sdl3) tools/test_dual_joycon.c $(pkg-config --libs sdl3) -o build/test-dual-joycon.exe
+          build/test-dual-joycon.exe
+      - name: Windows guest thread stack regression
+        run: |
+          clang -std=gnu11 -O1 -Iruntime tools/test_windows_thread_stack.c -lpsapi -o build/test-thread-stack.exe
+          build/test-thread-stack.exe
+      - name: Windows lazy guest-memory commit race regression
+        run: |
+          clang -std=gnu11 -O1 -D_FILE_OFFSET_BITS=64 -D_POSIX_THREAD_SAFE_FUNCTIONS -DWIN32_LEAN_AND_MEAN -DNOMINMAX \
+            tools/test_windows_lazy_commit.c -lwinmm -lole32 -lshell32 -o build/test-lazy-commit.exe
+          build/test-lazy-commit.exe
+      - name: SIMD rounding and host-state regression
+        run: |
+          clang -std=gnu11 -O1 -mfma -pthread tools/test_simd_rounding.c -o build/test-simd-rounding.exe
+          build/test-simd-rounding.exe
+      # (GLSL only: the script's MSL comparison needs a reference commit that isn't in the history any more; REF=HEAD
+      # just satisfies it. The GLSL half - every fuzzed translation compiles and validates - is the check)
+      - name: Shader translator fuzz (GLSL)
+        run: REF=HEAD tools/test_translate.sh 4000 "$(nproc)" glsl
+      # (the heap in chunks: lazily imported on AMD APUs and Intel, windows where that isn't possible - shader.h maxwell_gmem_chunk_shift)
+      - name: Shader translator fuzz (GLSL, guest heap in chunks)
+        run: TT_GMEM_CHUNK_SHIFT=24 REF=HEAD tools/test_translate.sh 2000 "$(nproc)" glsl
+      - name: Shader translator fuzz (GLSL, guest heap in lazy chunks)
+        run: TT_GMEM_CHUNK_SHIFT=24 TT_GMEM_LAZY=1 REF=HEAD tools/test_translate.sh 2000 "$(nproc)" glsl
+      - name: Shader translator fuzz (GLSL, guest heap in lazy chunks, misses counted in every fragment shader)
+        run: TT_GMEM_CHUNK_SHIFT=24 TT_GMEM_LAZY=1 TT_GMEM_FS_MISS=1 REF=HEAD tools/test_translate.sh 500 "$(nproc)" glsl
