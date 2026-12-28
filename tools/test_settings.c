@@ -53,6 +53,11 @@ int main(int argc, char **argv) {
         assert(g_settings.fps_target == FPS_AUTO && g_settings.framegen == FRAMEGEN_OFF);
         settings_apply_pending(UPSCALE_FSR);  // (nothing queued now: unchanged)
         assert(g_settings.upscaler == g_default_upscaler);
+        settings_apply_recommended(GPU_TIER_LOW, UPSCALE_FSR);
+        assert(g_settings.res_mode == RES_Q50 && !g_settings.res_auto);
+        assert(g_settings.upscaler == UPSCALE_BILINEAR && !g_settings.upscaler_auto);
+        assert(g_settings.antialias == AA_OFF && g_settings.ao_quality == AO_OFF);
+        assert(g_settings.anisotropy == 2 && g_settings.fps_target == FPS_30 && g_settings.framegen == FRAMEGEN_OFF);
 #endif
         return 0;
     }

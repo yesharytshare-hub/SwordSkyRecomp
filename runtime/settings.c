@@ -241,6 +241,17 @@ void settings_apply_recommended(int t, int best_temporal) {
     s->framegen = FRAMEGEN_OFF;
     return;
 #endif
+    if (t == GPU_TIER_LOW) {
+        s->res_auto = false; s->res_mode = RES_Q50;
+        s->upscaler_auto = false; s->upscaler = UPSCALE_BILINEAR;
+        s->antialias = AA_OFF;
+        s->shadow_quality = SHADOW_DEFAULT;
+        s->ao_quality = AO_OFF;
+        s->anisotropy = 2;
+        s->fps_target = FPS_30;
+        s->framegen = FRAMEGEN_OFF;
+        return;
+    }
     bool temporal = t == GPU_TIER_HIGH && best_temporal >= 0;  // (the best engine this GPU runs: FSR 4 / 3.1 or DLSS)
     // FSR's Native AA is the same engine at the display's size: FSR 4 where the GPU runs it (RDNA 4), else 3.1. DLSS
     // keeps its scaling mode: DLAA's full-size pass would eat the frame budget a 120 fps target leaves.

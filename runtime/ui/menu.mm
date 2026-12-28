@@ -446,9 +446,9 @@ static void tab_display(void) {
                  g_gpu_tier_names[g_gpu_tier]);
 #else
         snprintf(d, sizeof d, "Sets resolution, upscaler, anti-aliasing, shadows, ambient occlusion, anisotropic "
-                 "filtering and the frame rate in one go. This PC's graphics card is detected as %s. Low: lightest. "
-                 "High: sharpest, and on a card that runs AMD FSR or NVIDIA DLSS: 120 fps with frame generation on Auto. "
-                 "The screen filter and the window are left as they are.",
+                 "filtering and the frame rate in one go. This PC's graphics card is detected as %s. Low: half resolution, "
+                 "bilinear upscaling, no AA/AO and a 30 fps target. High: sharpest, and on a card that runs AMD FSR or "
+                 "NVIDIA DLSS: 120 fps with frame generation on Auto. The screen filter and the window are left as they are.",
                  g_gpu_tier_names[g_gpu_tier]);
 #endif
         if (opt_choice("Quality preset", &choice, names, nopts, g_gpu_tier, d, false) && choice < 3)
