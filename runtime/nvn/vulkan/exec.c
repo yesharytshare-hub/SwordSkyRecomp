@@ -1697,7 +1697,8 @@ static void begin_pass(uint32_t fs_out_mask) {
     for (uint32_t i = 0; i < pass_ncolor && !logged_hole; i++)
         if (!ca[i].imageView) {
             logged_hole = true;
-            LOG("[vk] pass with an empty color slot %u of %u (texture %s)\n", i, pass_ncolor, st.rt.color[i] ? "without a view" : "none");
+            LOG("[vk] pass with an empty color slot %u of %u (texture %s)\n", i, pass_ncolor,
+                i < (uint32_t)st.rt.ncolor && st.rt.color[i] ? "without a view" : "none");
         }
     pass_depth = pass_stencil = VK_FORMAT_UNDEFINED;
     pass_depth_tb = NULL;
@@ -1760,7 +1761,7 @@ static void begin_pass(uint32_t fs_out_mask) {
         log_passes--;
         LOG("[vk] pass %ux%u: %u color", minw, minh, pass_ncolor);
         for (uint32_t i = 0; i < pass_ncolor; i++) {
-            TexBackend *b = !placed && st.rt.color[i] ? st.rt.color[i]->backend : NULL;
+            TexBackend *b = !placed && i < (uint32_t)st.rt.ncolor && st.rt.color[i] ? st.rt.color[i]->backend : NULL;
             LOG(" [%u: fmt %d view %s %s", i, pass_color[i], ca[i].imageView ? "yes" : "none", placed ? "placeholder"
                 : ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "clear" : "load");
             // (the image under it: its own format, size, levels / layers, samples; the view's first level and layer)
