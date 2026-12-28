@@ -16,6 +16,7 @@
 #include "../rqueue.h"
 #include "pcache_policy.h"
 #include "vk.h"
+#include "depth_compat.h"
 #include "fsr.h"
 #include "dlss.h"
 #include "interp_measure.h"
@@ -287,6 +288,12 @@ static void pick_device(void) {
         VK_API_VERSION_PATCH(g_vk.api_version), VK_API_VERSION_MINOR(g_vk.instance_api_version),
         VK_API_VERSION_PATCH(g_vk.instance_api_version), VK_API_VERSION_MINOR(g_vk.props.apiVersion),
         VK_API_VERSION_PATCH(g_vk.props.apiVersion));
+    bool hd520 = vk_intel_hd520(g_vk.props.vendorID, g_vk.props.deviceID);
+    const char *decal_env = getenv("LARECOMP_VK_DECAL_LE");
+    g_vk.decal_le = decal_env && *decal_env ? atoi(decal_env) != 0 : hd520;
+    if (hd520 || (decal_env && *decal_env))
+        LOG("[vk] HD 520 profile %s, decal depth compatibility %s\n", hd520 ? "on" : "off",
+            g_vk.decal_le ? "on" : "off");
     uint32_t nq = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(g_vk.phys, &nq, NULL);
     VkQueueFamilyProperties *qp = calloc(nq, sizeof *qp);
@@ -303,7 +310,8 @@ static void pick_device(void) {
     free(qp);
     if (g_vk.qfam == UINT32_MAX) FATAL("no graphics+present queue\n");
     LOG("[vk] using %s\n", g_vk.props.deviceName);
-    settings_resolve_defaults(g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
+    bool integrated = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU || hd520;
+    settings_resolve_defaults(integrated);
     {   // the GPU's class for the recommended video settings: its largest device-local memory heap
         VkPhysicalDeviceMemoryProperties mp;
         vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
@@ -311,13 +319,12 @@ static void pick_device(void) {
         for (uint32_t i = 0; i < mp.memoryHeapCount; i++)
             if ((mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && mp.memoryHeaps[i].size > best_heap)
                 best_heap = mp.memoryHeaps[i].size;
-        settings_set_gpu(g_vk.props.deviceName, g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
-                         best_heap >> 20);
+        settings_set_gpu(g_vk.props.deviceName, integrated, best_heap >> 20);
     }
     // On by default on integrated GPUs only: lean usage and the SMAA stencil measured faster on an Intel UHD 770 and
     // slightly slower on an RTX 3080 Ti; skipping the per-frame target clears saved 3.7 ms on the UHD 770 (2x) with
     // identical images. LARECOMP_VK_LEAN_USAGE / LARECOMP_VK_SMAA_STENCIL / LARECOMP_NO_FRAME_CLEAR =0 / =1 override.
-    bool igpu = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    bool igpu = integrated;
     const char *e = getenv("LARECOMP_VK_LEAN_USAGE");
     g_vk.lean_usage = e && *e ? atoi(e) != 0 : igpu;
     e = getenv("LARECOMP_VK_SMAA_STENCIL");

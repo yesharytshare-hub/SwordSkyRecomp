@@ -13,6 +13,7 @@ Vendor IDs: 0x13B5 Arm (Mali), 0x8086 Intel, 0x1002 AMD.
 | Default | Where it's on | Tested on | Added | Switch |
 |---|---|---|---|---|
 | Placeholder colour attachment for depth-only passes | Intel | UHD 630 on Windows (a driver crash without it, #8, #46) | | `LARECOMP_VK_PLACEHOLDER_COLOR` |
+| Decal depth compatibility (`EQUAL` to `LESS_OR_EQUAL` with a small offset bias) | Intel HD 520 (PCI `8086:1916`) | Pending on HD 520; ported from the Metal decal path | | `LARECOMP_VK_DECAL_LE` |
 | Guest heap as driver memory | RADV, PanVK | PanVK (Mali-G610), RADV | #564, #483 | `LARECOMP_VK_HEAP_DMABUF` |
 | Shader memory through copies (no heap import) | drivers without `VK_EXT_external_memory_host` | PanVK | #556 | none (automatic) |
 | Guest heap imported in chunks as the game binds them (not pinned whole) | Windows, any GPU | RX 9060 XT (4.1 GB working set at the title screen down to 1.3-1.4 GB, same fps) | ba9327d0 | `LARECOMP_VK_GMEM_LAZY` |

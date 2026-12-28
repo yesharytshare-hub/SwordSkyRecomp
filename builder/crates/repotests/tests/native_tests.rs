@@ -222,6 +222,16 @@ fn delete_guard() {
     expect_ok(plat, &run(&exe, &[&scratch.to_string_lossy()]), &["all checks passed"]);
 }
 
+#[test]
+fn vulkan_depth() {
+    ctest(
+        "vulkan_depth",
+        &["-std=gnu11", "-I.", "-x", "c", "tools/test_vulkan_depth.c"],
+        &[],
+        &["vulkan depth tests passed"],
+    );
+}
+
 /// The Shadows setting (issue #602) against the production translator and scale code.
 #[test]
 fn shadow_map() {
