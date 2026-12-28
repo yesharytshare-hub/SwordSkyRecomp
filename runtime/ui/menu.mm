@@ -454,6 +454,14 @@ static void tab_display(void) {
         if (opt_choice("Quality preset", &choice, names, nopts, g_gpu_tier, d, false) && choice < 3)
             settings_apply_recommended(choice, gpu_caps_best_temporal()), settings_save();
     }
+#ifndef __APPLE__
+    opt_section("Graphics");
+    opt_restart_next();
+    static const char *const vk_api_names[] = {"Auto", "1.1", "1.2", "1.3", "1.4"};
+    if (opt_choice("Vulkan API", &g_settings.vulkan_api, vk_api_names, 5, VK_API_AUTO,
+                   "Auto selects the highest version supported by the system. A manual choice applies on the next launch."))
+        settings_save();
+#endif
     opt_section("Display");
     const char *aspects[] = {"Unlocked", "Original 16:9"};
     opt_choice("Aspect ratio", &g_settings.aspect, aspects, 2, ASPECT_UNLOCKED,

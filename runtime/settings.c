@@ -91,6 +91,7 @@ Settings g_settings = {
     .cheat_move_speed = 1.0f, .cheat_run_speed = 1.0f, .cheat_game_speed = 1.0f,
     .upscaler = UPSCALE_SHARP,  // (MetalFX on macOS, AMD FSR 1 on Windows)
     .upscaler_auto = true,
+    .vulkan_api = VK_API_AUTO,
     .sharpen = false,
     .res_auto = true,
 #ifndef __APPLE__
@@ -290,6 +291,7 @@ void settings_reset_video(void) {  // (the window's own state - fullscreen, moni
     s->lod_bias = d->lod_bias, s->screen_filter = d->screen_filter;
     s->shadow_quality = d->shadow_quality, s->sharpen = d->sharpen, s->vsync = d->vsync;
     s->upscaler_auto = true, s->upscaler = g_default_upscaler;  // (what this GPU defaults to, not the build's)
+    s->vulkan_api = d->vulkan_api;
     settings_resolve_temporal_default(gpu_caps_best_temporal());  // (and on a High card, the engine it runs)
     s->res_auto = true, s->res_mode = g_default_res_mode;
 }
@@ -499,6 +501,10 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "game_isa"))  // ("v3" default; "v2" = AVX1 compatibility)
             g_settings.game_isa = !strcmp(val, "v2") ? GAME_ISA_V2 : GAME_ISA_V3;
+        else if (!strcmp(key, "vulkan_api")) {
+            g_settings.vulkan_api = !strcmp(val, "1.1") ? VK_API_1_1 : !strcmp(val, "1.2") ? VK_API_1_2 :
+                                    !strcmp(val, "1.3") ? VK_API_1_3 : !strcmp(val, "1.4") ? VK_API_1_4 : VK_API_AUTO;
+        }
         else if (!strcmp(key, "tracker")) g_settings.tracker = atoi(val) != 0;
         else if (!strcmp(key, "tracker_filters")) g_settings.tracker_filters = atoi(val);
         else if (!strcmp(key, "menu_tip_seen")) g_settings.menu_tip_seen = atoi(val) != 0, tip_key = true;
@@ -721,6 +727,9 @@ void settings_save(void) {
             g_settings.audio_output == AUDIO_OUT_MONO ? "mono" : g_settings.audio_output == AUDIO_OUT_51 ? "5.1"
             : g_settings.audio_output == AUDIO_OUT_71 ? "7.1" : "stereo");
     fprintf(f, "movie_av1 = %d\n", g_settings.movie_av1);
+    static const char *const vk_api_names[] = {"auto", "1.1", "1.2", "1.3", "1.4"};
+    fprintf(f, "vulkan_api = %s\n", vk_api_names[g_settings.vulkan_api >= VK_API_AUTO && g_settings.vulkan_api <= VK_API_1_4
+                                                   ? g_settings.vulkan_api : VK_API_AUTO]);
     settings_commit(f, tmp, SETTINGS_FILE);
 }
 
@@ -740,6 +749,9 @@ int settings_restart_needed(char *labels, size_t n) {
     int need = RESTART_NONE;
     if (n) labels[0] = 0;
     if (g_settings.anti_lag != g_at_launch.anti_lag) restart_add(&need, RESTART_APP, labels, n, "AMD Anti-Lag 2");
+#ifndef __APPLE__
+    if (g_settings.vulkan_api != g_at_launch.vulkan_api) restart_add(&need, RESTART_APP, labels, n, "Vulkan API");
+#endif
     const int up = g_settings.upscaler;  // NGX starts with the process, only when DLSS / DLAA was chosen then
     if (up != g_at_launch.upscaler && (up == UPSCALE_DLSS || up == UPSCALE_DLAA) &&
         gpu_caps_why(up == UPSCALE_DLSS ? GPU_ENGINE_DLSS : GPU_ENGINE_DLAA) == GPU_WHY_STARTS_AT_LAUNCH)

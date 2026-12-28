@@ -38,7 +38,8 @@ On the start screen, choose your copy of *Skyward Sword HD*, **1.0.0 base game**
 - an `.nsp`, `.xci`, `.nup`, `.dnsp` or `.dxci`, or
 - a folder with its `exefs` and `romfs`.
 
-The first setup builds the game code and takes a few minutes. You need a GPU with Vulkan 1.3 (Metal on macOS).
+The first setup builds the game code and takes a few minutes. You need a GPU with Vulkan 1.1, 1.2, 1.3 or 1.4 (Metal on macOS).
+Use **Settings > Video > Vulkan API** to choose a version or **Auto** for the highest supported one.
 
 - **RecompLauncher:** install SkywardRecomp there and it sets everything up and keeps it updated
   ([`recomplauncher.json`](recomplauncher.json)).

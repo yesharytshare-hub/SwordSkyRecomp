@@ -44,6 +44,7 @@ extern const char *const g_language_names[N_LANGUAGES];  // for the menu ("Auto"
 // The x86-64 instruction-set baseline the game code is built for (settings "game_isa"; the gamebuild
 // uses it for -march): v3 = AVX2+FMA+BMI2 (default), v2 = AVX1 (Sandy Bridge / 2011 or newer).
 enum { GAME_ISA_V3 = 0, GAME_ISA_V2 = 1 };
+enum { VK_API_AUTO = 0, VK_API_1_1 = 1, VK_API_1_2 = 2, VK_API_1_3 = 3, VK_API_1_4 = 4 };
 typedef struct {
     bool hud_edges;      // ultrawide: small HUD panes move toward the screen edges instead of sitting in the 16:9 box (SKY-85)
     int aspect;          // ASPECT_*: unlocked = fill the window (wider/taller views), original = 16:9 with bars
@@ -143,6 +144,7 @@ typedef struct {
     float cheat_run_speed;     // sprint speed, 1.0x..2.0x (code patch)
     float cheat_game_speed;    // game speed, 1.0x..2.0x (frame timestep)
     int screen_filter;        // 0 Off, 1 Grayscale, 2 Vivid (runtime/nvn/screen_filter.h)
+    int vulkan_api;
 } Settings;
 
 

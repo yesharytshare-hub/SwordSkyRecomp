@@ -278,6 +278,12 @@ int main(int argc, char **argv) {
         settings_save();  // rewrite for the Python check
         return 0;
     }
+    if (argc == 3 && !strcmp(argv[1], "vulkan-api")) {
+        settings_load();
+        assert(g_settings.vulkan_api == atoi(argv[2]));
+        settings_save();
+        return 0;
+    }
     if (argc == 3 && !strcmp(argv[1], "isa")) {  // CPU baseline: v3 (0) default, v2 (1) round-trips
         settings_load();
         assert(g_settings.game_isa == atoi(argv[2]));

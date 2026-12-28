@@ -353,6 +353,7 @@ fn settings_keys() {
         "effects_volume",
         "battle_music",
         "movie_av1",
+        "vulkan_api",
     ];
     // Keys settings no longer reads or writes. An old ini that still holds one must load as if the line were not there.
     let removed_keys = [
@@ -398,8 +399,9 @@ fn settings_keys() {
         ("k_screen_filter_keys", vec!["off", "grayscale", "vivid"]),
         ("framegen", vec!["off", "auto"]),
         ("k_latency_keys", vec!["off", "anti_lag", "reflex"]),
+        ("vk_api_names", vec!["auto", "1.1", "1.2", "1.3", "1.4"]),
     ];
-    let tables = ["g_language_codes", "k_screen_filter_keys", "k_latency_keys", "prompts", "letters"];
+    let tables = ["g_language_codes", "k_screen_filter_keys", "k_latency_keys", "prompts", "letters", "vk_api_names"];
     // The loader maps any other value to these; they never appear in a comparison; %dx is a printf format.
     let fallback = ["%dx", "fsr1", "metalfx", "smaa", "default", "switch", "match", "controller", "left"];
     let src = read("runtime/settings.c");

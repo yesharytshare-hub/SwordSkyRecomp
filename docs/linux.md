@@ -9,8 +9,9 @@ package the release AppImages.
     chmod +x SkywardRecomp-<version>-linux-x86_64.AppImage
     ./SkywardRecomp-<version>-linux-x86_64.AppImage
 
-Needs: a distribution with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36, Arch, ...), a Vulkan 1.3 driver
+Needs: a distribution with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36, Arch, ...), a Vulkan 1.1, 1.2, 1.3 or 1.4 driver
 (Mesa RADV / ANV / NVK / Turnip / Asahi Honeykrisp, or NVIDIA's), and on x86-64 a CPU with AVX2 (2013 or newer; a build with `GAME_ISA=v2` runs on AVX-only CPUs, Sandy Bridge / 2011 or newer).
+Choose the API in **Settings > Video > Vulkan API** (`Auto`, 1.1, 1.2, 1.3 or 1.4); the choice is saved and applies on the next launch.
 On Linux 6.7 or newer the renderer also gets page write tracking (userfaultfd + PAGEMAP_SCAN, as Windows' write watch):
 its vertex cache, and textures re-checked only where the game wrote. Older kernels run without it (the log says
 `[plat] no page write tracking: ...`); `LARECOMP_WRITE_TRACKING=0` turns it off.

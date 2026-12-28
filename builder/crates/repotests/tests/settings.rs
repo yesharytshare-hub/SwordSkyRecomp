@@ -512,6 +512,18 @@ fn settings() {
         assert!(saved.contains(&format!("game_isa = {name}\n")), "{lines:?}: {saved}");
         count += 1;
     }
+    for (lines, expected, name) in [
+        (vec![], "0", "auto"),
+        (vec!["vulkan_api = 1.1"], "1", "1.1"),
+        (vec!["vulkan_api = 1.2"], "2", "1.2"),
+        (vec!["vulkan_api = 1.3"], "3", "1.3"),
+        (vec!["vulkan_api = 1.4"], "4", "1.4"),
+        (vec!["vulkan_api = banana"], "0", "auto"),
+    ] {
+        let (saved, _) = c.case(exe, &lines, &["vulkan-api", expected], &[]);
+        assert!(saved.contains(&format!("vulkan_api = {name}\n")), "{lines:?}: {saved}");
+        count += 1;
+    }
     // Sound output (SKY-84): stereo by default; mono / 5.1 / 7.1 round-trip by name; anything else reads as stereo
     for (lines, expected, name) in [
         (vec![], "0", "stereo"),
