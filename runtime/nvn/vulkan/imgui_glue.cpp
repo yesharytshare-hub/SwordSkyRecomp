@@ -17,7 +17,7 @@ extern "C" bool vk_imgui_backend_init(void) {
     if (ImGui::GetIO().BackendRendererUserData) return true;
     las_imgui_dyn_vertex = g_vk.vids;
     ImGui_ImplVulkan_InitInfo ii = {};
-    ii.ApiVersion = VK_API_VERSION_1_3;
+    ii.ApiVersion = g_vk.api_version;
     ii.Instance = g_vk.inst;
     ii.PhysicalDevice = g_vk.phys;
     ii.Device = g_vk.dev;

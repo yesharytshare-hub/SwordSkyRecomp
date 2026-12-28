@@ -130,7 +130,7 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
         break;
     case CRASH_VULKAN:
         snprintf(head, sizeof head, "Graphics driver error");
-        snprintf(what, sizeof what, "SkywardRecomp needs a graphics driver with Vulkan 1.3: install the latest driver for "
+        snprintf(what, sizeof what, "SkywardRecomp needs a graphics driver with Vulkan 1.1 or newer: install the latest driver for "
                  "your GPU (NVIDIA, AMD or Intel). If it keeps happening, please report it with the log file below.");
         break;
     case CRASH_OUT_OF_MEMORY:

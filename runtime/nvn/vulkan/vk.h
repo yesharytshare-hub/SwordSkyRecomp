@@ -10,6 +10,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <vulkan/vulkan.h>
+#ifndef VK_API_VERSION_1_4
+#define VK_API_VERSION_1_4 VK_MAKE_API_VERSION(0, 1, 4, 0)
+#endif
 #if __has_include(<vma/vk_mem_alloc.h>)
 #include <vma/vk_mem_alloc.h>
 #else
@@ -32,6 +35,25 @@ typedef struct {
     uint32_t ts_bits;          // the queue's timestampValidBits (0: no timestamps)
     VmaAllocator vma;
     VkPhysicalDeviceProperties props;
+    uint32_t instance_api_version, api_version;
+    PFN_vkQueueSubmit2 pfn_queue_submit2;
+    PFN_vkGetSemaphoreCounterValue pfn_get_semaphore_counter_value;
+    PFN_vkWaitSemaphores pfn_wait_semaphores;
+    PFN_vkGetBufferDeviceAddress pfn_get_buffer_device_address;
+    PFN_vkCmdBeginRendering pfn_cmd_begin_rendering;
+    PFN_vkCmdEndRendering pfn_cmd_end_rendering;
+    PFN_vkCmdPipelineBarrier2 pfn_cmd_pipeline_barrier2;
+    PFN_vkCmdWriteTimestamp2 pfn_cmd_write_timestamp2;
+    PFN_vkCmdSetDepthBiasEnable pfn_CmdSetDepthBiasEnable;
+    PFN_vkCmdSetDepthTestEnable pfn_CmdSetDepthTestEnable;
+    PFN_vkCmdSetDepthWriteEnable pfn_CmdSetDepthWriteEnable;
+    PFN_vkCmdSetStencilTestEnable pfn_CmdSetStencilTestEnable;
+    PFN_vkCmdSetPrimitiveRestartEnable pfn_CmdSetPrimitiveRestartEnable;
+    PFN_vkCmdSetDepthCompareOp pfn_CmdSetDepthCompareOp;
+    PFN_vkCmdSetCullMode pfn_CmdSetCullMode;
+    PFN_vkCmdSetFrontFace pfn_CmdSetFrontFace;
+    PFN_vkCmdSetPrimitiveTopology pfn_CmdSetPrimitiveTopology;
+    PFN_vkCmdSetStencilOp pfn_CmdSetStencilOp;
     VkPipelineCache pcache;
     VkSemaphore timeline;      // value = last completed submission number
     VkCommandPool pool;        // render thread only
@@ -44,6 +66,7 @@ typedef struct {
     // VK_EXT_vertex_input_dynamic_state (exec.c): the vertex layout is set per draw (vkCmdSetVertexInputEXT), not
     // baked into each pipeline - fewer pipelines. Off: no extension / feature, or LARECOMP_VK_DYN_VERTEX=0.
     bool vids;
+    bool decal_le;
     bool list_restart;  // VK_EXT_primitive_topology_list_restart (exec.c: primitive restart on TRIANGLE_LIST etc.)
     bool logic_op;  // VK_EXT logic op feature (exec.c: NVN ColorState logic op on the color blend state)
     PFN_vkCmdSetVertexInputEXT set_vertex_input;
@@ -68,6 +91,27 @@ typedef struct {
     VkImage sc_images[8];
     VkImageView sc_views[8];
 } VkG;
+
+#define vkQueueSubmit2 g_vk.pfn_queue_submit2
+#define vkGetSemaphoreCounterValue g_vk.pfn_get_semaphore_counter_value
+#define vkWaitSemaphores g_vk.pfn_wait_semaphores
+#define vkGetBufferDeviceAddress g_vk.pfn_get_buffer_device_address
+#define vkCmdBeginRendering g_vk.pfn_cmd_begin_rendering
+#define vkCmdEndRendering g_vk.pfn_cmd_end_rendering
+#define vkCmdPipelineBarrier2 g_vk.pfn_cmd_pipeline_barrier2
+#define vkCmdWriteTimestamp2 g_vk.pfn_cmd_write_timestamp2
+#define vkCmdSetDepthBiasEnable g_vk.pfn_CmdSetDepthBiasEnable
+#define vkCmdSetDepthTestEnable g_vk.pfn_CmdSetDepthTestEnable
+#define vkCmdSetDepthWriteEnable g_vk.pfn_CmdSetDepthWriteEnable
+#define vkCmdSetStencilTestEnable g_vk.pfn_CmdSetStencilTestEnable
+#define vkCmdSetPrimitiveRestartEnable g_vk.pfn_CmdSetPrimitiveRestartEnable
+#define vkCmdSetDepthCompareOp g_vk.pfn_CmdSetDepthCompareOp
+#define vkCmdSetCullMode g_vk.pfn_CmdSetCullMode
+#define vkCmdSetFrontFace g_vk.pfn_CmdSetFrontFace
+#define vkCmdSetPrimitiveTopology g_vk.pfn_CmdSetPrimitiveTopology
+#define vkCmdSetStencilOp g_vk.pfn_CmdSetStencilOp
+void vk_compat_init(void);
+
 void vk_log_memory(const char *why);  // (device.c: per-heap budget and use, at start and on allocation failures)
 extern VkG g_vk;
 

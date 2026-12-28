@@ -7,8 +7,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <vulkan/vulkan.h>
+#ifndef VK_API_VERSION_1_4
+#define VK_API_VERSION_1_4 VK_MAKE_API_VERSION(0, 1, 4, 0)
+#endif
 typedef uint32_t Uint32;
-static struct { VkInstance inst; } g_vk;
+enum { VK_API_AUTO = 0, VK_API_1_1 = 1, VK_API_1_2 = 2, VK_API_1_3 = 3, VK_API_1_4 = 4 };
+static struct { int vulkan_api; } g_settings;
+static struct { VkInstance inst; uint32_t instance_api_version; } g_vk;
 static VkDebugUtilsMessengerEXT messenger;
 static const char *scenario;
 static unsigned instance_calls, callback_calls;
@@ -47,7 +52,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL create_callback(VkInstance instance, const
     if (!strcmp(scenario,"callback-error")) return VK_ERROR_OUT_OF_HOST_MEMORY;
     *output=(VkDebugUtilsMessengerEXT)(uintptr_t)2; return VK_SUCCESS;
 }
+static VKAPI_ATTR VkResult VKAPI_CALL enumerate_version(uint32_t *version) {
+    *version = VK_API_VERSION_1_3;
+    return VK_SUCCESS;
+}
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance, const char *name) {
+    if (!instance && !strcmp(name, "vkEnumerateInstanceVersion")) return (PFN_vkVoidFunction)enumerate_version;
     assert(instance && !strcmp(name,"vkCreateDebugUtilsMessengerEXT"));
     return !strcmp(scenario,"missing-callback") ? NULL : (PFN_vkVoidFunction)create_callback;
 }

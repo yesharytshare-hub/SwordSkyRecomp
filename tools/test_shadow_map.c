@@ -34,8 +34,38 @@ static char *translate(int stage, bool glsl, bool compare) {
     return strdup(s->msl);
 }
 
+static ShaderInfo *translate_ao(bool glsl, bool blur) {
+    static uint8_t blob[0x80 + 8 * 20];
+    memset(blob, 0, sizeof blob);
+    uint64_t *code = (uint64_t *)(blob + 0x80);
+    for (int i = 0; i < 20; i++) code[i] = i % 4 == 0 ? 0 : 0xe30000000007000full;
+    if (blur) {
+        static const uint64_t signature[][2] = {
+            {0x8, 0xe003ff890ff7ff13ull}, {0x10, 0xe003ff894ff7ff15ull}, {0x18, 0xe003ff880ff7ff0cull},
+            {0x28, 0xe003ff884ff7ff0dull}, {0x30, 0xe003ff8a0ff7ff08ull}, {0x38, 0xe003ff8a4ff7ff09ull},
+            {0x48, 0xe003ff8b0ff7ff04ull}, {0x50, 0xe003ff8b4ff7ff05ull}, {0x58, 0xe003ff8c0ff7ff00ull},
+            {0x68, 0xe003ff8c4ff7ff01ull}, {0x70, 0xd832008101571312ull},
+        };
+        for (size_t i = 0; i < sizeof signature / sizeof signature[0]; i++) code[signature[i][0] / 8] = signature[i][1];
+    } else {
+        static const uint64_t signature[][2] = {
+            {0x8, 0x4c98079404c70005ull}, {0x18, 0x4c98079404d70009ull}, {0x30, 0x5080000000470505ull},
+            {0x38, 0x5080000000470909ull}, {0x50, 0x5c68100000470500ull}, {0x58, 0x5c68100000870901ull},
+        };
+        for (size_t i = 0; i < sizeof signature / sizeof signature[0]; i++) code[signature[i][0] / 8] = signature[i][1];
+    }
+    *(uint32_t *)(blob + 0x78) = 0xF;
+    ShaderKey key;
+    memset(&key, 0, sizeof key);
+    key.glsl = glsl;
+    key.flip_y = true;
+    ShaderInfo *s = maxwell_translate(blob, sizeof blob, STAGE_FRAGMENT, &key);
+    if (!s->msl) { fprintf(stderr, "AO translate failed: %s\n", s->error); exit(1); }
+    return s;
+}
 
 int main(void) {
+    unsetenv("LARECOMP_AO_NO_GRID");
     // the game's shadow map and nothing near it
     assert(output_scale_is_shadow_map(1, 1, 2048, 2048, 0x35, true));
     assert(output_scale_is_shadow_map(1, 0, 2048, 2048, 0x35, true));
@@ -59,6 +89,8 @@ int main(void) {
     assert(strstr(m, "as_type<float>(stap0)"));
     char *g = translate(STAGE_FRAGMENT, true, true);
     assert(strstr(g, "uint stap0 = floatBitsToUint(uintBitsToFloat(cb4[36][0]) / rscale[1][0]);"));
+    assert(strstr(g, "uniform RScale { vec4 rscale[66]; };"));
+    assert(!strstr(g, "uniform RScale { vec4 rscale[65]; };"));
     // no shadow array in the shader: the constant as it is
     m = translate(STAGE_FRAGMENT, false, false);
     assert(strstr(m, "uint stap0 = cb4[36][0];"));
@@ -66,6 +98,27 @@ int main(void) {
     // vertex shaders are not touched
     m = translate(STAGE_VERTEX, false, false);
     assert(!strstr(m, "stap0") && strstr(m, "cb4[36][0]"));
+
+    ShaderInfo *a = translate_ao(true, false);
+    assert(a->ao_pass && a->ao_taps && a->uses_rscale);
+    assert(strstr(a->msl, "uniform RScale { vec4 rscale[66]; };"));
+    assert(strstr(a->msl, "rscale[0][0]"));
+    assert(strstr(a->msl, "rscale[65][2]"));
+    assert(strstr(a->msl, "c0[0] = 1.0f"));
+    maxwell_free(a);
+    a = translate_ao(false, false);
+    assert(a->ao_pass && a->ao_taps && a->uses_rscale);
+    assert(strstr(a->msl, "rscale[65].z"));
+    assert(strstr(a->msl, "o.c0[0] = 1.0f"));
+    maxwell_free(a);
+    a = translate_ao(true, true);
+    assert(!a->ao_pass && a->ao_taps && a->uses_rscale);
+    assert(strstr(a->msl, "rscale[65][1] > 1.0f"));
+    maxwell_free(a);
+    a = translate_ao(false, true);
+    assert(!a->ao_pass && a->ao_taps && a->uses_rscale);
+    assert(strstr(a->msl, "rscale[65][1] > 1.0f"));
+    maxwell_free(a);
     puts("shadow map tests passed");
     return 0;
 }

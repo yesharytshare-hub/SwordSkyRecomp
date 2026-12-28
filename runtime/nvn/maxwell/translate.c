@@ -1148,6 +1148,23 @@ static void shadow_taps(Ctx *c, Str *s) {
     }
 }
 
+static void ao_off_fix(Ctx *c, Str *s, bool glsl) {
+    if (!c->ao_pass) return;
+    sp(s, glsl ? "  if (rscale[65][2] > 0.0f) {\n" : "  if (rscale[65].z > 0.0f) {\n");
+    for (int rt = 0; rt < 8; rt++) {
+        uint32_t m = (c->omap_target >> (rt * 4)) & 0xF;
+        if (!m) continue;
+        int kind = c->key ? c->key->rt_kind[rt] : 0;
+        const char *one = kind == 0 || kind == 3 ? "1.0f" : "1";
+        for (int comp = 0; comp < 4; comp++) {
+            if (!(m & (1u << comp))) continue;
+            if (glsl) sp(s, "    c%d[%d] = %s;\n", rt, comp, one);
+            else sp(s, "    o.c%d[%d] = %s;\n", rt, comp, one);
+        }
+    }
+    sp(s, "  }\n");
+}
+
 static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
     char t[2048], u[2048];
     int d = (int)bits(w, 0, 8), a = (int)bits(w, 8, 8);
@@ -2376,7 +2393,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     }
     if (c->uses_rscale && stage != STAGE_VERTEX) {
         sp(&s, "layout(std140, set = %d, binding = 18) uniform RScale { vec4 rscale[%d]; };\n", set,
-           65);
+           66);
         info->uses_rscale = true;
     }
     for (int i = 0; i < info->ntex; i++) {
@@ -2488,12 +2505,15 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
                 }
             }
         }
+        ao_off_fix(c, &s, true);
         if (c->omap_depth) {
             if (c->reg_used[r + 1]) sp(&s, "  gl_FragDepth = as_f(r%d);\n", r + 1);
             else sp(&s, "  gl_FragDepth = gl_FragCoord.z;\n");
         }
     }
     sp(&s, "}\n");
+    info->ao_pass = c->ao_pass;
+    info->ao_taps = c->ao_taps;
     info->msl = s.buf;
     info->attr_mask = c->in_attr_mask;
     info->out_mask = stage == STAGE_FRAGMENT ? c->omap_target : c->out_attr_mask;
@@ -2641,6 +2661,7 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
         }
         emit_insn(c, ((const uint64_t *)code)[i], pc);
         light_tiles_fix(c, (const uint64_t *)code, end, pc);
+        ao_grid_fix(c, (const uint64_t *)code, end, pc);
         if (dbg && pc == maxwell_dbg_pc) {
             int rr = maxwell_dbg_reg % 1000, half = maxwell_dbg_reg / 1000;  // +1000: low f16, +2000: high f16
             c->reg_used[rr] = 1;
@@ -2799,6 +2820,7 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
                 r++;
             }
         }
+        ao_off_fix(c, &s, false);
         if (c->omap_depth) {
             if (c->reg_used[r + 1]) sp(&s, "  o.depth = as_type<float>(r%d);\n", r + 1);
             else sp(&s, "  o.depth = in.pos.z;\n");
@@ -2807,6 +2829,8 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
     } else {
         sp(&s, "  return;\n}\n");
     }
+    info->ao_pass = c->ao_pass;
+    info->ao_taps = c->ao_taps;
     info->msl = s.buf;
     info->attr_mask = c->in_attr_mask;
     info->out_mask = stage == STAGE_FRAGMENT ? c->omap_target : c->out_attr_mask;

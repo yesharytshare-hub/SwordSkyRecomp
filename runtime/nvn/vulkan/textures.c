@@ -286,6 +286,11 @@ void renderer_texture_scale(NvnTexture *t, float *sx, float *sy) {
     else { *sx = 1; *sy = 1; }
 }
 
+float renderer_ao_blur_scale(NvnTexture *t) {
+    TexBackend *b = t ? (TexBackend *)t->backend : NULL;
+    return b && t->format == 0x1 && t->width == 480 && t->height == 270 ? b->sx : 0;
+}
+
 // ================================================================== images
 void vk_image_init_layout(VkCommandBuffer cb, VkImage img, VkImageAspectFlags aspect) {
     VkImageMemoryBarrier2 b = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,

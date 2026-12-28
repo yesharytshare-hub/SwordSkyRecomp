@@ -16,6 +16,7 @@
 #include "../rqueue.h"
 #include "pcache_policy.h"
 #include "vk.h"
+#include "depth_compat.h"
 #include "fsr.h"
 #include "dlss.h"
 #include "interp_measure.h"
@@ -174,6 +175,25 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debug_cb(VkDebugUtilsMessageSeverityFlagBi
 // LARECOMP_VK_VALIDATION=1: Khronos validation layer (MSYS2 package vulkan-validation-layers)
 // LARECOMP_VK_VALIDATION_STOP=1: require that layer and its callback, and exit nonzero on the first error.
 static bool validating;  // the validation layer is on (validation_exit)
+typedef VkResult (VKAPI_PTR *EnumerateInstanceVersion)(uint32_t *);
+static uint32_t instance_api_max(void) {
+    uint32_t version = VK_API_VERSION_1_1;
+    EnumerateInstanceVersion enumerate = (EnumerateInstanceVersion)vkGetInstanceProcAddr(NULL, "vkEnumerateInstanceVersion");
+    if (enumerate) {
+        uint32_t available = 0;
+        if (enumerate(&available) == VK_SUCCESS) version = available;
+    }
+    return version;
+}
+static uint32_t requested_api_version(void) {
+    switch (g_settings.vulkan_api) {
+    case VK_API_1_1: return VK_API_VERSION_1_1;
+    case VK_API_1_2: return VK_API_VERSION_1_2;
+    case VK_API_1_3: return VK_API_VERSION_1_3;
+    case VK_API_1_4: return VK_API_VERSION_1_4;
+    default: return 0;
+    }
+}
 static void create_instance(void) {
     Uint32 n_sdl = 0;
     const char *const *sdl_ext = SDL_Vulkan_GetInstanceExtensions(&n_sdl);
@@ -186,8 +206,19 @@ static void create_instance(void) {
     bool validate = strict || getenv("LARECOMP_VK_VALIDATION") != NULL;
     if (validate) ext[n_ext++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
     const char *layers[] = {"VK_LAYER_KHRONOS_validation"};
+    uint32_t available = instance_api_max();
+    if (available > VK_API_VERSION_1_4) available = VK_API_VERSION_1_4;
+    uint32_t requested = requested_api_version();
+    uint32_t api = requested ? requested : available;
+    if (api > available) {
+        LOG("[vk] requested Vulkan %u.%u is unavailable; using %u.%u\n", VK_API_VERSION_MINOR(requested),
+            VK_API_VERSION_PATCH(requested), VK_API_VERSION_MINOR(available), VK_API_VERSION_PATCH(available));
+        api = available;
+    }
+    if (api < VK_API_VERSION_1_1) FATAL("Vulkan 1.1 or newer is required\n");
+    g_vk.instance_api_version = api;
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "LARecomp",
-                             .pEngineName = "LARecomp", .apiVersion = VK_API_VERSION_1_3};
+                             .pEngineName = "LARecomp", .apiVersion = api};
     VkInstanceCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app,
                                .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext,
                                .enabledLayerCount = validate ? 1 : 0, .ppEnabledLayerNames = layers};
@@ -205,7 +236,7 @@ static void create_instance(void) {
         r = vkCreateInstance(&ci, NULL, &g_vk.inst);
     }
     validating = validate;
-    if (r != VK_SUCCESS) FATAL("vkCreateInstance: %d (is a Vulkan 1.3 driver installed?)\n", r);
+    if (r != VK_SUCCESS) FATAL("vkCreateInstance: %d (is a Vulkan 1.1 or newer driver installed?)\n", r);
     if (validate) {
         PFN_vkCreateDebugUtilsMessengerEXT f =
             (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(g_vk.inst, "vkCreateDebugUtilsMessengerEXT");
@@ -230,7 +261,7 @@ static bool has_ext(VkExtensionProperties *e, uint32_t n, const char *name) {
     return false;
 }
 
-// Discrete GPU first (LARECOMP_GPU=<index> picks one), needs Vulkan 1.3 and a queue that can present.
+// Discrete GPU first (LARECOMP_GPU=<index> picks one), needs Vulkan 1.1 and a queue that can present.
 static void pick_device(void) {
     uint32_t n = 0;
     vkEnumeratePhysicalDevices(g_vk.inst, &n, NULL);
@@ -243,15 +274,26 @@ static void pick_device(void) {
         vkGetPhysicalDeviceProperties(pd[i], &p);
         LOG("[vk] gpu %u: %s (api %u.%u.%u)\n", i, p.deviceName, VK_API_VERSION_MAJOR(p.apiVersion),
             VK_API_VERSION_MINOR(p.apiVersion), VK_API_VERSION_PATCH(p.apiVersion));
-        if (p.apiVersion < VK_API_VERSION_1_3) continue;
+        if (p.apiVersion < VK_API_VERSION_1_1) continue;
         int score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 : 1;
         if ((int)i == want) score = 100;
         if (score > best_score) { best_score = score; best = (int)i; }
     }
-    if (best < 0) FATAL("no Vulkan 1.3 device\n");
+    if (best < 0) FATAL("no Vulkan 1.1 device\n");
     g_vk.phys = pd[best];
     free(pd);
     vkGetPhysicalDeviceProperties(g_vk.phys, &g_vk.props);
+    g_vk.api_version = g_vk.instance_api_version < g_vk.props.apiVersion ? g_vk.instance_api_version : g_vk.props.apiVersion;
+    LOG("[vk] API %u.%u (instance %u.%u, device %u.%u)\n", VK_API_VERSION_MINOR(g_vk.api_version),
+        VK_API_VERSION_PATCH(g_vk.api_version), VK_API_VERSION_MINOR(g_vk.instance_api_version),
+        VK_API_VERSION_PATCH(g_vk.instance_api_version), VK_API_VERSION_MINOR(g_vk.props.apiVersion),
+        VK_API_VERSION_PATCH(g_vk.props.apiVersion));
+    bool hd520 = vk_intel_hd520(g_vk.props.vendorID, g_vk.props.deviceID);
+    const char *decal_env = getenv("LARECOMP_VK_DECAL_LE");
+    g_vk.decal_le = decal_env && *decal_env ? atoi(decal_env) != 0 : hd520;
+    if (hd520 || (decal_env && *decal_env))
+        LOG("[vk] HD 520 profile %s, decal depth compatibility %s\n", hd520 ? "on" : "off",
+            g_vk.decal_le ? "on" : "off");
     uint32_t nq = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(g_vk.phys, &nq, NULL);
     VkQueueFamilyProperties *qp = calloc(nq, sizeof *qp);
@@ -268,7 +310,8 @@ static void pick_device(void) {
     free(qp);
     if (g_vk.qfam == UINT32_MAX) FATAL("no graphics+present queue\n");
     LOG("[vk] using %s\n", g_vk.props.deviceName);
-    settings_resolve_defaults(g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
+    bool integrated = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU || hd520;
+    settings_resolve_defaults(integrated);
     {   // the GPU's class for the recommended video settings: its largest device-local memory heap
         VkPhysicalDeviceMemoryProperties mp;
         vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
@@ -276,13 +319,12 @@ static void pick_device(void) {
         for (uint32_t i = 0; i < mp.memoryHeapCount; i++)
             if ((mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && mp.memoryHeaps[i].size > best_heap)
                 best_heap = mp.memoryHeaps[i].size;
-        settings_set_gpu(g_vk.props.deviceName, g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
-                         best_heap >> 20);
+        settings_set_gpu(g_vk.props.deviceName, integrated, best_heap >> 20);
     }
     // On by default on integrated GPUs only: lean usage and the SMAA stencil measured faster on an Intel UHD 770 and
     // slightly slower on an RTX 3080 Ti; skipping the per-frame target clears saved 3.7 ms on the UHD 770 (2x) with
     // identical images. LARECOMP_VK_LEAN_USAGE / LARECOMP_VK_SMAA_STENCIL / LARECOMP_NO_FRAME_CLEAR =0 / =1 override.
-    bool igpu = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    bool igpu = integrated;
     const char *e = getenv("LARECOMP_VK_LEAN_USAGE");
     g_vk.lean_usage = e && *e ? atoi(e) != 0 : igpu;
     e = getenv("LARECOMP_VK_SMAA_STENCIL");
@@ -360,8 +402,9 @@ void vk_pipeline_cache_save(void);
 static void pipeline_cache_tag(char *out, size_t n) {
     char gpu[400], uuid[2 * VK_UUID_SIZE + 1];
     for (int i = 0; i < VK_UUID_SIZE; i++) snprintf(uuid + 2 * i, 3, "%02x", g_vk.props.pipelineCacheUUID[i]);
-    snprintf(gpu, sizeof gpu, "%s, vendor %x device %x, driver %u, cache %s", g_vk.props.deviceName, g_vk.props.vendorID,
-             g_vk.props.deviceID, g_vk.props.driverVersion, uuid);
+    snprintf(gpu, sizeof gpu, "%s, vendor %x device %x, driver %u, api %u.%u, cache %s", g_vk.props.deviceName,
+             g_vk.props.vendorID, g_vk.props.deviceID, g_vk.props.driverVersion, VK_API_VERSION_MINOR(g_vk.api_version),
+             VK_API_VERSION_PATCH(g_vk.api_version), uuid);
     shader_cache_tag(out, n, gpu);
 }
 
@@ -386,7 +429,7 @@ static void create_device(void) {
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);
     VkExtensionProperties *ep = calloc(ne, sizeof *ep);
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, ep);
-    const char *ext[40];
+    const char *ext[64];
     uint32_t n_ext = 0;
     ext[n_ext++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     g_vk.custom_border = has_ext(ep, ne, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
@@ -461,16 +504,91 @@ static void create_device(void) {
     bool placed_ext = has_ext(ep, ne, VK_EXT_MAP_MEMORY_PLACED_EXTENSION_NAME) && has_ext(ep, ne, VK_KHR_MAP_MEMORY_2_EXTENSION_NAME);
 #endif
 #endif
+    bool api12 = g_vk.api_version >= VK_API_VERSION_1_2;
+    bool api13 = g_vk.api_version >= VK_API_VERSION_1_3;
+    bool ext_timeline = !api12 && has_ext(ep, ne, "VK_KHR_timeline_semaphore");
+    bool ext_bda = !api12 && has_ext(ep, ne, "VK_KHR_buffer_device_address");
+    bool ext_scalar = !api12 && has_ext(ep, ne, "VK_EXT_scalar_block_layout");
+    bool ext_8bit = !api12 && has_ext(ep, ne, "VK_KHR_8bit_storage");
+    bool ext_float16 = !api12 && has_ext(ep, ne, "VK_KHR_shader_float16_int8");
+    bool ext_dynamic = !api13 && has_ext(ep, ne, "VK_KHR_dynamic_rendering");
+    bool ext_sync2 = !api13 && has_ext(ep, ne, "VK_KHR_synchronization2");
+    bool ext_demote = !api13 && has_ext(ep, ne, "VK_EXT_shader_demote_to_helper_invocation");
+    bool ext_terminate = !api13 && has_ext(ep, ne, "VK_KHR_shader_terminate_invocation");
+    bool ext_subgroup = !api13 && has_ext(ep, ne, "VK_EXT_subgroup_size_control");
+    bool ext_maintenance4 = !api13 && has_ext(ep, ne, "VK_KHR_maintenance4");
+    bool ext_eds = !api13 && has_ext(ep, ne, "VK_EXT_extended_dynamic_state");
+    bool ext_eds2 = !api13 && has_ext(ep, ne, "VK_EXT_extended_dynamic_state2");
+    if (ext_timeline) ext[n_ext++] = "VK_KHR_timeline_semaphore";
+    if (ext_bda) ext[n_ext++] = "VK_KHR_buffer_device_address";
+    if (ext_scalar) ext[n_ext++] = "VK_EXT_scalar_block_layout";
+    if (ext_8bit) ext[n_ext++] = "VK_KHR_8bit_storage";
+    if (ext_float16) ext[n_ext++] = "VK_KHR_shader_float16_int8";
+    if (ext_dynamic) ext[n_ext++] = "VK_KHR_dynamic_rendering";
+    if (ext_sync2) ext[n_ext++] = "VK_KHR_synchronization2";
+    if (ext_demote) ext[n_ext++] = "VK_EXT_shader_demote_to_helper_invocation";
+    if (ext_terminate) ext[n_ext++] = "VK_KHR_shader_terminate_invocation";
+    if (ext_subgroup) ext[n_ext++] = "VK_EXT_subgroup_size_control";
+    if (ext_maintenance4) ext[n_ext++] = "VK_KHR_maintenance4";
+    if (ext_eds) ext[n_ext++] = "VK_EXT_extended_dynamic_state";
+    if (ext_eds2) ext[n_ext++] = "VK_EXT_extended_dynamic_state2";
     free(ep);
 
     // features the backend relies on (all present on current desktop drivers)
     VkPhysicalDeviceVulkan13Features have13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-    VkPhysicalDeviceVulkan12Features have12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &have13};
-    VkPhysicalDeviceVulkan11Features have11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &have12};
-    VkPhysicalDeviceFeatures2 have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &have11};
+    VkPhysicalDeviceVulkan12Features have12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    VkPhysicalDeviceVulkan11Features have11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+    VkPhysicalDeviceFeatures2 have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    VkPhysicalDeviceDynamicRenderingFeatures have_dynamic = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES};
+    VkPhysicalDeviceSynchronization2Features have_sync2 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES};
+    VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures have_demote = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES};
+    VkPhysicalDeviceShaderTerminateInvocationFeatures have_terminate = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_TERMINATE_INVOCATION_FEATURES};
+    VkPhysicalDeviceSubgroupSizeControlFeatures have_subgroup = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES};
+    VkPhysicalDeviceMaintenance4Features have_maintenance4 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES};
+    VkPhysicalDeviceTimelineSemaphoreFeatures have_timeline = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES};
+    VkPhysicalDeviceBufferDeviceAddressFeatures have_bda = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES};
+    VkPhysicalDeviceScalarBlockLayoutFeatures have_scalar = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES};
+    VkPhysicalDevice8BitStorageFeatures have_8bit = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES};
+    VkPhysicalDeviceShaderFloat16Int8Features have_float16 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT have_eds = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT};
+    VkPhysicalDeviceExtendedDynamicState2FeaturesEXT have_eds2 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT};
+    void *next = NULL;
+    if (!api13) {
+        if (ext_dynamic) { have_dynamic.pNext = next; next = &have_dynamic; }
+        if (ext_sync2) { have_sync2.pNext = next; next = &have_sync2; }
+        if (ext_demote) { have_demote.pNext = next; next = &have_demote; }
+        if (ext_terminate) { have_terminate.pNext = next; next = &have_terminate; }
+        if (ext_subgroup) { have_subgroup.pNext = next; next = &have_subgroup; }
+        if (ext_maintenance4) { have_maintenance4.pNext = next; next = &have_maintenance4; }
+        if (ext_eds) { have_eds.pNext = next; next = &have_eds; }
+        if (ext_eds2) { have_eds2.pNext = next; next = &have_eds2; }
+    }
+    if (api13) { have13.pNext = next; next = &have13; }
+    if (!api12) {
+        if (ext_timeline) { have_timeline.pNext = next; next = &have_timeline; }
+        if (ext_bda) { have_bda.pNext = next; next = &have_bda; }
+        if (ext_scalar) { have_scalar.pNext = next; next = &have_scalar; }
+        if (ext_8bit) { have_8bit.pNext = next; next = &have_8bit; }
+        if (ext_float16) { have_float16.pNext = next; next = &have_float16; }
+    }
+    if (api12) { have12.pNext = next; next = &have12; }
+    have11.pNext = next;
+    have.pNext = &have11;
 #if defined(__linux__) && defined(VK_EXT_map_memory_placed)
     VkPhysicalDeviceMapMemoryPlacedFeaturesEXT have_placed = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT};
-    if (placed_ext) have13.pNext = &have_placed;
+    if (placed_ext) have_placed.pNext = have.pNext, have.pNext = &have_placed;
 #endif
 #ifdef VK_KHR_cooperative_matrix
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR have_coop = {
@@ -501,6 +619,29 @@ static void create_device(void) {
     if (list_restart_ext) have_lr.pNext = have.pNext, have.pNext = &have_lr;
 #endif
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &have);
+    if (!api13) {
+        have13.dynamicRendering = have_dynamic.dynamicRendering;
+        have13.synchronization2 = have_sync2.synchronization2;
+        have13.shaderDemoteToHelperInvocation = have_demote.shaderDemoteToHelperInvocation;
+        have13.shaderTerminateInvocation = have_terminate.shaderTerminateInvocation;
+        have13.subgroupSizeControl = have_subgroup.subgroupSizeControl;
+        have13.computeFullSubgroups = have_subgroup.computeFullSubgroups;
+        have13.maintenance4 = have_maintenance4.maintenance4;
+    }
+    if (!api12) {
+        have12.timelineSemaphore = have_timeline.timelineSemaphore;
+        have12.bufferDeviceAddress = have_bda.bufferDeviceAddress;
+        have12.scalarBlockLayout = have_scalar.scalarBlockLayout;
+        have12.storageBuffer8BitAccess = have_8bit.storageBuffer8BitAccess;
+        have12.uniformAndStorageBuffer8BitAccess = have_8bit.uniformAndStorageBuffer8BitAccess;
+        have12.shaderFloat16 = have_float16.shaderFloat16;
+        have12.shaderInt8 = have_float16.shaderInt8;
+    }
+    if (!have13.dynamicRendering) FATAL("Vulkan dynamic rendering is required (VK_KHR_dynamic_rendering on Vulkan 1.1/1.2)\n");
+    if (!have13.synchronization2) FATAL("Vulkan synchronization2 is required (VK_KHR_synchronization2 on Vulkan 1.1/1.2)\n");
+    if (!have12.timelineSemaphore) FATAL("Vulkan timeline semaphores are required (VK_KHR_timeline_semaphore on Vulkan 1.1)\n");
+    if (!api13 && !have_eds.extendedDynamicState) FATAL("Vulkan extended dynamic state is required on Vulkan 1.1/1.2\n");
+    if (!api13 && !have_eds2.extendedDynamicState2) FATAL("Vulkan extended dynamic state 2 is required on Vulkan 1.1/1.2\n");
 #ifdef VK_EXT_primitive_topology_list_restart
     g_vk.list_restart = list_restart_ext && have_lr.primitiveTopologyListRestart;
     if (g_vk.list_restart) ext[n_ext++] = VK_EXT_PRIMITIVE_TOPOLOGY_LIST_RESTART_EXTENSION_NAME;
@@ -580,7 +721,6 @@ static void create_device(void) {
     if (getenv("LARECOMP_VK_GPL_PROBE") && atoi(getenv("LARECOMP_VK_GPL_PROBE"))) LOG("[gpl] probe: this build's Vulkan headers have no graphics pipeline library; skipped\n");
 #endif
 #if defined(__linux__) && defined(VK_EXT_map_memory_placed)
-    have13.pNext = NULL;
     g_vk.map_placed = placed_ext && have_placed.memoryMapPlaced;
     g_vk.unmap_reserve = g_vk.map_placed && have_placed.memoryUnmapReserve;
     if (g_vk.map_placed) {
@@ -599,29 +739,83 @@ static void create_device(void) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT, .customBorderColors = VK_TRUE,
         .customBorderColorWithoutFormat = VK_TRUE, .pNext = g_vk.divisor ? &div : NULL};
     VkPhysicalDeviceVulkan13Features f13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-                                            .dynamicRendering = VK_TRUE, .synchronization2 = VK_TRUE,
-                                            .shaderDemoteToHelperInvocation = VK_TRUE, .shaderTerminateInvocation = VK_TRUE,
+                                            .dynamicRendering = have13.dynamicRendering,
+                                            .synchronization2 = have13.synchronization2,
+                                            .shaderDemoteToHelperInvocation = have13.shaderDemoteToHelperInvocation,
+                                            .shaderTerminateInvocation = have13.shaderTerminateInvocation,
                                             .subgroupSizeControl = have13.subgroupSizeControl,
                                             .computeFullSubgroups = have13.computeFullSubgroups,
-                                            .maintenance4 = VK_TRUE,
-                                            .pNext = g_vk.custom_border ? (void *)&cbc : g_vk.divisor ? (void *)&div : NULL};
+                                            .maintenance4 = have13.maintenance4};
     VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
-                                            .timelineSemaphore = VK_TRUE, .samplerMirrorClampToEdge = VK_TRUE,
-                                            // no shader uses 8-bit types: ask only for what the driver has (Turnip on
-                                            // Adreno 830 lacks uniformAndStorageBuffer8BitAccess, #18)
+                                            .timelineSemaphore = have12.timelineSemaphore,
+                                            .samplerMirrorClampToEdge = have12.samplerMirrorClampToEdge,
                                             .shaderFloat16 = have12.shaderFloat16,
                                             .shaderInt8 = have12.shaderInt8,
                                             .shaderSubgroupExtendedTypes = have12.shaderSubgroupExtendedTypes,
                                             .uniformAndStorageBuffer8BitAccess = have12.uniformAndStorageBuffer8BitAccess,
                                             .storageBuffer8BitAccess = have12.storageBuffer8BitAccess,
-                                            .scalarBlockLayout = VK_TRUE, .bufferDeviceAddress = g_vk.bda, .pNext = &f13};
+                                            .scalarBlockLayout = have12.scalarBlockLayout,
+                                            .bufferDeviceAddress = g_vk.bda};
     VkPhysicalDeviceVulkan11Features f11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
-                                            .storageBuffer16BitAccess = VK_TRUE,
-                                            .uniformAndStorageBuffer16BitAccess = have11.uniformAndStorageBuffer16BitAccess,
-                                            .pNext = &f12};
-    VkPhysicalDeviceFaultFeaturesEXT ff = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT, .deviceFault = VK_TRUE,
-                                           .pNext = &f11};
-    VkPhysicalDeviceFeatures2 f = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = fault ? (void *)&ff : (void *)&f11};
+                                            .storageBuffer16BitAccess = have11.storageBuffer16BitAccess,
+                                            .uniformAndStorageBuffer16BitAccess = have11.uniformAndStorageBuffer16BitAccess};
+    VkPhysicalDeviceDynamicRenderingFeatures en_dynamic = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES, .dynamicRendering = have13.dynamicRendering};
+    VkPhysicalDeviceSynchronization2Features en_sync2 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES, .synchronization2 = have13.synchronization2};
+    VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures en_demote = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES,
+        .shaderDemoteToHelperInvocation = have13.shaderDemoteToHelperInvocation};
+    VkPhysicalDeviceShaderTerminateInvocationFeatures en_terminate = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_TERMINATE_INVOCATION_FEATURES,
+        .shaderTerminateInvocation = have13.shaderTerminateInvocation};
+    VkPhysicalDeviceSubgroupSizeControlFeatures en_subgroup = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES,
+        .subgroupSizeControl = have13.subgroupSizeControl, .computeFullSubgroups = have13.computeFullSubgroups};
+    VkPhysicalDeviceMaintenance4Features en_maintenance4 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES, .maintenance4 = have13.maintenance4};
+    VkPhysicalDeviceTimelineSemaphoreFeatures en_timeline = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES, .timelineSemaphore = have12.timelineSemaphore};
+    VkPhysicalDeviceBufferDeviceAddressFeatures en_bda = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES, .bufferDeviceAddress = g_vk.bda};
+    VkPhysicalDeviceScalarBlockLayoutFeatures en_scalar = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES, .scalarBlockLayout = have12.scalarBlockLayout};
+    VkPhysicalDevice8BitStorageFeatures en_8bit = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES,
+        .storageBuffer8BitAccess = have12.storageBuffer8BitAccess,
+        .uniformAndStorageBuffer8BitAccess = have12.uniformAndStorageBuffer8BitAccess};
+    VkPhysicalDeviceShaderFloat16Int8Features en_float16 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES,
+        .shaderFloat16 = have12.shaderFloat16, .shaderInt8 = have12.shaderInt8};
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT en_eds = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT, .extendedDynamicState = VK_TRUE};
+    VkPhysicalDeviceExtendedDynamicState2FeaturesEXT en_eds2 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT, .extendedDynamicState2 = VK_TRUE};
+    void *enable_next = g_vk.custom_border ? (void *)&cbc : g_vk.divisor ? (void *)&div : NULL;
+    if (!api13) {
+        if (ext_dynamic) { en_dynamic.pNext = enable_next; enable_next = &en_dynamic; }
+        if (ext_sync2) { en_sync2.pNext = enable_next; enable_next = &en_sync2; }
+        if (ext_demote) { en_demote.pNext = enable_next; enable_next = &en_demote; }
+        if (ext_terminate) { en_terminate.pNext = enable_next; enable_next = &en_terminate; }
+        if (ext_subgroup) { en_subgroup.pNext = enable_next; enable_next = &en_subgroup; }
+        if (ext_maintenance4) { en_maintenance4.pNext = enable_next; enable_next = &en_maintenance4; }
+        if (ext_eds) { en_eds.pNext = enable_next; enable_next = &en_eds; }
+        if (ext_eds2) { en_eds2.pNext = enable_next; enable_next = &en_eds2; }
+    }
+    if (api13) { f13.pNext = enable_next; enable_next = &f13; }
+    if (!api12) {
+        if (ext_timeline) { en_timeline.pNext = enable_next; enable_next = &en_timeline; }
+        if (ext_bda) { en_bda.pNext = enable_next; enable_next = &en_bda; }
+        if (ext_scalar) { en_scalar.pNext = enable_next; enable_next = &en_scalar; }
+        if (ext_8bit) { en_8bit.pNext = enable_next; enable_next = &en_8bit; }
+        if (ext_float16) { en_float16.pNext = enable_next; enable_next = &en_float16; }
+    }
+    if (api12) { f12.pNext = enable_next; enable_next = &f12; }
+    f11.pNext = enable_next;
+    VkPhysicalDeviceFaultFeaturesEXT ff = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT,
+                                           .deviceFault = VK_TRUE, .pNext = &f11};
+    VkPhysicalDeviceFeatures2 f = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                   .pNext = fault ? (void *)&ff : (void *)&f11};
 #if defined(__linux__) && defined(VK_EXT_map_memory_placed)
     VkPhysicalDeviceMapMemoryPlacedFeaturesEXT placed = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT,
                                                          .memoryMapPlaced = VK_TRUE, .memoryUnmapReserve = g_vk.unmap_reserve,
@@ -686,11 +880,12 @@ static void create_device(void) {
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = g_vk.qfam,
                                   .queueCount = 1, .pQueuePriorities = &prio};
-    n_ext = dlss_device_extensions(g_vk.inst, g_vk.phys, ext, n_ext, 40);  // (NGX's own list: only when DLSS runs, dlss.c)
+    n_ext = dlss_device_extensions(g_vk.inst, g_vk.phys, ext, n_ext, 64);  // (NGX's own list: only when DLSS runs, dlss.c)
     VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f, .queueCreateInfoCount = 1,
                              .pQueueCreateInfos = &qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     VK_CHECK(vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev));
     vkGetDeviceQueue(g_vk.dev, g_vk.qfam, 0, &g_vk.queue);
+    vk_compat_init();
     if (framegen_push_descriptor) {
         framegen_push_descriptor_set =
             (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(g_vk.dev, "vkCmdPushDescriptorSetKHR");
@@ -715,7 +910,7 @@ static void create_device(void) {
     }
 
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.dev, .instance = g_vk.inst,
-                                 .vulkanApiVersion = VK_API_VERSION_1_3,
+                                 .vulkanApiVersion = g_vk.api_version,
                                  .flags = budget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0};
     VK_CHECK(vmaCreateAllocator(&ai, &g_vk.vma));
     vk_log_memory("start");

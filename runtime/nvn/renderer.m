@@ -19,6 +19,7 @@
 #include "slowframe.h"
 #include "temporal.h"
 #include "gpu_caps.h"
+#include "settings.h"
 #include "mtl_state.h"
 
 extern bool metalfx_temporal_available(void);
@@ -2908,11 +2909,13 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
         [ce setBytes:map length:(NSUInteger)si->ntex * 4 atIndex:SMAP_BUFFER_INDEX];
     }
     if (si->uses_rscale) {
-        float rs[65][4] = {{1, 1, 0, 0}};
+        float rs[66][4] = {{1, 1, 0, 0}};
         for (int i = 0; i < si->ntex && i < 64; i++) {
             rs[1 + i][0] = tex_sc[0][i][0]; rs[1 + i][1] = tex_sc[0][i][1]; rs[1 + i][2] = tex_fr[0][i][0]; rs[1 + i][3] = tex_fr[0][i][1];
         }
-        [ce setBytes:rs length:(NSUInteger)(1 + si->ntex) * 16 atIndex:RSCALE_BUFFER_INDEX];
+        rs[65][2] = si->ao_pass && g_settings.ao_quality == AO_OFF ? 1.0f : 0.0f;
+        NSUInteger len = si->ao_pass || si->ao_taps ? sizeof rs : (NSUInteger)(1 + si->ntex) * 16;
+        [ce setBytes:rs length:len atIndex:RSCALE_BUFFER_INDEX];
     }
     CST("dispatch");
     extern bool g_debug_frame;
@@ -3693,7 +3696,10 @@ static void draw(CmdRec *r, bool indexed) {
         for (int i = 0; i < pr->fi->ntex && i < 64; i++) {
             rs[1 + i][0] = tex_sc[1][i][0]; rs[1 + i][1] = tex_sc[1][i][1]; rs[1 + i][2] = tex_fr[1][i][0]; rs[1 + i][3] = tex_fr[1][i][1];
         }
-        enc_fragment_bytes(RSCALE_BUFFER_INDEX, rs, (uint32_t)(1 + pr->fi->ntex) * 16);
+        rs[65][1] = pr->fi->ao_taps ? renderer_ao_blur_scale(st.rt.ncolor > 0 ? st.rt.color[0] : NULL) : 0;
+        rs[65][2] = pr->fi->ao_pass && g_settings.ao_quality == AO_OFF ? 1.0f : 0.0f;
+        uint32_t len = pr->fi->ao_pass || pr->fi->ao_taps ? sizeof rs : (uint32_t)(1 + pr->fi->ntex) * 16;
+        enc_fragment_bytes(RSCALE_BUFFER_INDEX, rs, len);
     }
     for (int s = 0; s < 12; s++) {
         if (!(used_streams & (1u << s))) continue;
