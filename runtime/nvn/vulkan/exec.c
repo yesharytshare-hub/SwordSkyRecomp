@@ -5735,11 +5735,14 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
     int n = 0, nd = 0;
     int sg = stage == 1 ? 1 : 0;
     bool lean = cbuf_lean();
-    float rs[66][4];  // ([65]: unused since mirror mode went, kept zero so the buffer keeps its layout) (lean: only rows 0, 1..ntex and 65 are set and read)
+    float rs[66][4];  // ([65]: AO controls) (lean: only rows 0, 1..ntex and 65 are set and read)
     if (!lean) memset(rs, 0, sizeof rs);
     rs[0][0] = rs[0][1] = 1; rs[0][2] = rs[0][3] = 0;
     if (rscale_row0) memcpy(rs[0], rscale_row0, 16);
-    rs[65][0] = rs[65][1] = rs[65][2] = rs[65][3] = 0;
+    rs[65][0] = 0;
+    rs[65][1] = si->ao_taps && stage == STAGE_FRAGMENT ? renderer_ao_blur_scale(st.rt.ncolor > 0 ? st.rt.color[0] : NULL) : 0;
+    rs[65][2] = si->ao_pass && g_settings.ao_quality == AO_OFF ? 1.0f : 0.0f;
+    rs[65][3] = 0;
     for (int i = 0; i < p->nbinds; i++) {
         VkBindingInfo *b = &p->binds[i];
         if (b->set != set) continue;
