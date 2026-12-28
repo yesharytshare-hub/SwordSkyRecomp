@@ -59,6 +59,8 @@ int main(void) {
     assert(strstr(m, "as_type<float>(stap0)"));
     char *g = translate(STAGE_FRAGMENT, true, true);
     assert(strstr(g, "uint stap0 = floatBitsToUint(uintBitsToFloat(cb4[36][0]) / rscale[1][0]);"));
+    assert(strstr(g, "uniform RScale { vec4 rscale[66]; };"));
+    assert(!strstr(g, "uniform RScale { vec4 rscale[65]; };"));
     // no shadow array in the shader: the constant as it is
     m = translate(STAGE_FRAGMENT, false, false);
     assert(strstr(m, "uint stap0 = cb4[36][0];"));

@@ -2376,7 +2376,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     }
     if (c->uses_rscale && stage != STAGE_VERTEX) {
         sp(&s, "layout(std140, set = %d, binding = 18) uniform RScale { vec4 rscale[%d]; };\n", set,
-           65);
+           66);
         info->uses_rscale = true;
     }
     for (int i = 0; i < info->ntex; i++) {
