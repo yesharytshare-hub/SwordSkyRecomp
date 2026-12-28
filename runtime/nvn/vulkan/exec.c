@@ -20,7 +20,6 @@
 #include "shaders.h"
 #include "vk.h"
 #include "depth_compat.h"
-#include "attachment_compat.h"
 #include "record.h"
 #include "../renderer.h"
 #include "../pace.h"
@@ -1602,9 +1601,8 @@ static void linear_rt_note(NvnTexture *t) {
     if (n_linear_rt_dirty < 8) linear_rt_dirty[n_linear_rt_dirty++] = t;
 }
 
-static void begin_pass(uint32_t fs_out_mask) {
-    uint32_t required_ncolor = vk_color_output_count(fs_out_mask);
-    if (in_pass && !st.rt_dirty && required_ncolor <= pass_ncolor) return;
+static void begin_pass(void) {
+    if (in_pass && !st.rt_dirty) return;
     vk_end_pass();
     if (dl_on == 2) renderer_flush();  // (LARECOMP_VK_DEVLOST_TRACE=2: each pass its own submission)
     else {
@@ -1653,25 +1651,18 @@ static void begin_pass(uint32_t fs_out_mask) {
     }
     VkRenderingAttachmentInfo ca[8], da = {0}, sa = {0};
     uint32_t w = 0, minw = UINT32_MAX, minh = UINT32_MAX;  // w: first attachment seen
-    bool has_color = false;
-    for (uint32_t i = 0; i < 8; i++) {
-        ca[i] = (VkRenderingAttachmentInfo){.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-                                            .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-                                            .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-                                            .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE};
-        pass_color[i] = VK_FORMAT_UNDEFINED;
-    }
     pass_ncolor = (uint32_t)st.rt.ncolor;
     pass_samples = 1;
     for (int i = 0; i < st.rt.ncolor; i++) {
         NvnTexture *t = st.rt.color[i];
+        ca[i] = (VkRenderingAttachmentInfo){.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        pass_color[i] = VK_FORMAT_UNDEFINED;
         if (!t) continue;
         renderer_mark_gpu_owned(t);
         if ((t->flags & 0x10) && t->addr >= HEAP_BASE && t->width == 256 && t->height == 144) linear_rt_note(t);
         VkImageView v = vk_view(t, &st.rt.cview[i], st.rt.has_cview[i], true, TEXTYPE_2D);
         TexBackend *b = t->backend;
         if (!v) continue;
-        has_color = true;
         ca[i].imageView = v;
         ca[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
@@ -1691,14 +1682,16 @@ static void begin_pass(uint32_t fs_out_mask) {
         if (eh < minh) minh = eh;
         pass_samples = b->samples;
     }
-    if (required_ncolor > pass_ncolor) pass_ncolor = required_ncolor;
-    while (pass_ncolor > required_ncolor && !ca[pass_ncolor - 1].imageView) pass_ncolor--;
+    // Bound color slots without a texture / view stay as VK_NULL_HANDLE attachments (legal), but Intel's Windows
+    // driver for UHD 630 (Vulkan 1.3.215) crashes in vkCmdBeginRendering reading near a null pointer on the title
+    // screen's first clear (issues #8, #46). Empty slots at the end are left out (pipelines and clears follow
+    // pass_ncolor); one in the middle, or a pass with no attachment at all, is logged once for the next report.
+    while (pass_ncolor && !ca[pass_ncolor - 1].imageView) pass_ncolor--;
     static bool logged_hole;
     for (uint32_t i = 0; i < pass_ncolor && !logged_hole; i++)
         if (!ca[i].imageView) {
             logged_hole = true;
-            LOG("[vk] pass with an empty color slot %u of %u (texture %s)\n", i, pass_ncolor,
-                i < (uint32_t)st.rt.ncolor && st.rt.color[i] ? "without a view" : "none");
+            LOG("[vk] pass with an empty color slot %u of %u (texture %s)\n", i, pass_ncolor, st.rt.color[i] ? "without a view" : "none");
         }
     pass_depth = pass_stencil = VK_FORMAT_UNDEFINED;
     pass_depth_tb = NULL;
@@ -1718,7 +1711,7 @@ static void begin_pass(uint32_t fs_out_mask) {
             if (!w) { renderer_texture_scale(st.rt.depth, &pass_sx, &pass_sy); w = ew; }
             if (ew < minw) minw = ew;
             if (eh < minh) minh = eh;
-            if (!has_color) pass_samples = b->samples;
+            if (!pass_ncolor) pass_samples = b->samples;
         }
     }
     if (!w) {
@@ -1761,7 +1754,7 @@ static void begin_pass(uint32_t fs_out_mask) {
         log_passes--;
         LOG("[vk] pass %ux%u: %u color", minw, minh, pass_ncolor);
         for (uint32_t i = 0; i < pass_ncolor; i++) {
-            TexBackend *b = !placed && i < (uint32_t)st.rt.ncolor && st.rt.color[i] ? st.rt.color[i]->backend : NULL;
+            TexBackend *b = !placed && st.rt.color[i] ? st.rt.color[i]->backend : NULL;
             LOG(" [%u: fmt %d view %s %s", i, pass_color[i], ca[i].imageView ? "yes" : "none", placed ? "placeholder"
                 : ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "clear" : "load");
             // (the image under it: its own format, size, levels / layers, samples; the view's first level and layer)
@@ -2065,7 +2058,7 @@ static float reshade_clear_depth = 1.0f;
 static bool reshade_clear_seen;
 static void clear(int index, int kind, const void *color, uint32_t mask, bool depth, float dval, bool stencil, uint32_t sval,
                   uint32_t smask) {
-    begin_pass(0);
+    begin_pass();
     VkCommandBuffer cb = vk_cmd();
     vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0;
     VkRect2D rect = scissor_rect();
@@ -6528,7 +6521,7 @@ static void draw_(CmdRec *r, bool indexed) {
     snap_reason = "draw-colorwrite";
     for (int i = 0; i < st.rt.ncolor; i++)
         if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
-    begin_pass(pr->fi->out_mask);
+    begin_pass();
     VkCommandBuffer cb = vk_cmd();
 
     uint32_t mode = (uint32_t)r->x[0];
