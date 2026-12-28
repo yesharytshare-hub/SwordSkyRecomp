@@ -232,6 +232,16 @@ fn vulkan_depth() {
     );
 }
 
+#[test]
+fn vulkan_attachments() {
+    ctest(
+        "vulkan_attachments",
+        &["-std=gnu11", "-I.", "-x", "c", "tools/test_vulkan_attachments.c"],
+        &[],
+        &["vulkan attachment tests passed"],
+    );
+}
+
 /// The Shadows setting (issue #602) against the production translator and scale code.
 #[test]
 fn shadow_map() {
